@@ -23,9 +23,7 @@ defmodule Mix.Tasks.Smoke do
       Mix.shell().error("Smoke check failures:")
 
       Enum.each(summary.failures, fn failure ->
-        Mix.shell().error(
-          "  #{inspect(failure.module)}.#{failure.function}/#{failure.arity} -> #{inspect(failure.reason)}"
-        )
+        Mix.shell().error("  #{inspect(failure)}")
       end)
 
       Mix.raise("smoke suite failed")

@@ -21,7 +21,7 @@ defmodule AsanaSmoke.MixProject do
   # Run "mix help deps" to learn about dependencies.
   defp deps do
     [
-      {:asana, git: "https://github.com/hwatkins/ex_asana.git", branch: "main"}
+      {:ex_asana, path: "../ex_asana"}
     ]
   end
 end

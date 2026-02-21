@@ -1,119 +1,63 @@
 defmodule Mix.Tasks.Smoke.Live do
   use Mix.Task
 
-  @shortdoc "Runs read-only live API checks against Asana"
+  @shortdoc "Runs destructive live lifecycle checks against Asana with cleanup"
 
   @moduledoc """
-  Runs a read-only smoke pass against live Asana APIs using `ASANA_ACCESS_TOKEN`.
+  Runs a destructive lifecycle smoke pass against live Asana APIs.
 
-      ASANA_ACCESS_TOKEN=... mix smoke.live
+      ASANA_DEVELOPER_TOKEN=... ASANA_WORKSPACE_GID=... mix smoke.live
+
+  You can also pass values as CLI options:
+
+      mix smoke.live --token ... --workspace-gid ... [--team-gid ...] [--task-count 5]
   """
 
   @impl Mix.Task
-  def run(_args) do
+  def run(args) do
     Mix.Task.run("app.start")
 
-    token = System.get_env("ASANA_ACCESS_TOKEN")
+    opts = parse_args(args)
 
-    if is_nil(token) or token == "" do
-      Mix.raise("ASANA_ACCESS_TOKEN is required for mix smoke.live")
-    end
+    Mix.shell().info("WARNING: smoke.live creates and deletes real Asana resources.")
+    Mix.shell().info("WARNING: use a dedicated sandbox workspace/team, not production projects.")
 
-    connection = Asana.Connection.new(token)
+    case AsanaSmoke.run_live(Keyword.put(opts, :io, &Mix.shell().info/1)) do
+      {:ok, summary} ->
+        Mix.shell().info("PASS live lifecycle smoke")
+        Mix.shell().info("Created project: #{summary.project_gid}")
+        Mix.shell().info("Created sections: #{Enum.join(summary.section_gids, ", ")}")
+        Mix.shell().info("Created tasks: #{Enum.join(summary.task_gids, ", ")}")
+        Mix.shell().info("Cleanup deleted project: #{summary.cleanup.deleted_project}")
 
-    {:ok, workspace_gid} = smoke_workspace_gid(connection)
+        Mix.shell().info(
+          "Cleanup deleted tasks: #{Enum.join(summary.cleanup.deleted_task_gids, ", ")}"
+        )
 
-    checks = [
-      {"workspaces.get_workspace/3",
-       fn ->
-         Asana.Api.Workspaces.get_workspace(
-           connection,
-           to_string(workspace_gid),
-           opt_fields: ["gid", "name"]
-         )
-       end},
-      {"users.get_users_in_workspace/3",
-       fn ->
-         Asana.Api.Users.get_users_in_workspace(
-           connection,
-           to_string(workspace_gid),
-           limit: 5,
-           opt_fields: ["gid", "name"]
-         )
-       end},
-      {"projects.get_projects_in_workspace/3",
-       fn ->
-         Asana.Api.Projects.get_projects_in_workspace(
-           connection,
-           to_string(workspace_gid),
-           limit: 5,
-           opt_fields: ["gid", "name"]
-         )
-       end},
-      {"tags.query_all_tags_in_workspace/3",
-       fn ->
-         Asana.Api.Tags.query_all_tags_in_workspace(
-           connection,
-           workspace_gid,
-           limit: 5,
-           opt_fields: ["gid", "name"]
-         )
-       end},
-      {"workspaces.get_typeahead/4",
-       fn ->
-         Asana.Api.Workspaces.get_typeahead(
-           connection,
-           to_string(workspace_gid),
-           "user",
-           query: "a",
-           count: 5
-         )
-       end}
-    ]
+        Mix.shell().info("Live smoke checks passed.")
 
-    failures =
-      Enum.reduce(checks, [], fn {name, fun}, acc ->
-        case fun.() do
-          {:ok, _} ->
-            Mix.shell().info("PASS #{name}")
-            acc
-
-          {:error, %Req.Response{status: status, body: body}} ->
-            Mix.shell().error("FAIL #{name} -> HTTP #{status}: #{inspect(body)}")
-            [name | acc]
-
-          {:error, other} ->
-            Mix.shell().error("FAIL #{name} -> #{inspect(other)}")
-            [name | acc]
-        end
-      end)
-
-    if failures == [] do
-      Mix.shell().info("Live smoke checks passed.")
-    else
-      Mix.raise("live smoke failed for #{Enum.join(Enum.reverse(failures), ", ")}")
+      {:error, reason, summary} ->
+        Mix.shell().error("FAIL live lifecycle smoke -> #{inspect(reason)}")
+        Mix.shell().error("Created project: #{inspect(summary.project_gid)}")
+        Mix.shell().error("Created sections: #{inspect(summary.section_gids)}")
+        Mix.shell().error("Created tasks: #{inspect(summary.task_gids)}")
+        Mix.shell().error("Cleanup: #{inspect(summary.cleanup)}")
+        Mix.raise("live smoke failed")
     end
   end
 
-  defp smoke_workspace_gid(connection) do
-    case Asana.Api.Workspaces.get_all_workspaces(
-           connection,
-           limit: 1,
-           opt_fields: ["gid", "name"]
-         ) do
-      {:ok, %Asana.Model.WorkspaceArray{data: [workspace | _]}} ->
-        with gid when not is_nil(gid) <- Map.get(workspace, :gid) || Map.get(workspace, :id),
-             {parsed_gid, ""} <- Integer.parse(to_string(gid)) do
-          {:ok, parsed_gid}
-        else
-          _ -> {:error, :workspace_gid_missing}
-        end
+  defp parse_args(args) do
+    {opts, _rest, _invalid} =
+      OptionParser.parse(args,
+        strict: [
+          token: :string,
+          workspace_gid: :string,
+          team_gid: :string,
+          task_count: :integer,
+          project_name_prefix: :string
+        ]
+      )
 
-      {:ok, %Asana.Model.WorkspaceArray{data: []}} ->
-        {:error, :no_workspaces_available}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
+    opts
   end
 end
